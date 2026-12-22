@@ -35,7 +35,7 @@ class Settings(BaseSettings):
 
     # --- wallet-service integration ---
     WALLET_SERVICE_BASE_URL: str = Field(...)
-    WALLET_SERVICE_INTERNAL_API_KEY: str = Field(..., min_length=16)
+    WALLET_SERVICE_INTERNAL_API_KEY: str = Field(..., min_length=32)
     WALLET_SERVICE_TIMEOUT_SECONDS: float = 5.0
 
     # --- CORS ---

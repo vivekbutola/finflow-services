@@ -29,7 +29,8 @@ class AuthUser(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     password_algo_version: Mapped[int] = mapped_column(SmallInteger, nullable=False, default=1)
 
     status: Mapped[AuthUserStatus] = mapped_column(
-        Enum(AuthUserStatus, name="auth_user_status", native_enum=True),
+        Enum(AuthUserStatus, name="auth_user_status", native_enum=True,
+             values_callable=lambda members: [member.value for member in members]),
         nullable=False,
         default=AuthUserStatus.ACTIVE,
     )

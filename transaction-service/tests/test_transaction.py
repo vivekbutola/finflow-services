@@ -4,7 +4,7 @@ from decimal import Decimal
 import pytest
 from httpx import AsyncClient
 
-from tests.conftest import FakeWalletServiceClient, auth_headers
+from tests.conftest import FakeWalletServiceClient, auth_headers, wallet_id_value
 
 pytestmark = pytest.mark.asyncio
 
@@ -12,8 +12,8 @@ pytestmark = pytest.mark.asyncio
 def _transfer_payload(**overrides) -> dict:
     payload = {
         "reference_id": str(uuid.uuid4()),
-        "from_wallet_id": str(uuid.uuid4()),
-        "to_wallet_id": str(uuid.uuid4()),
+        "from_wallet_id": wallet_id_value(),
+        "to_wallet_id": wallet_id_value(),
         "amount": "100.00",
         "currency": "INR",
     }
@@ -93,7 +93,7 @@ async def test_transfer_rejects_negative_amount(client: AsyncClient) -> None:
 
 async def test_transfer_rejects_same_wallet(client: AsyncClient) -> None:
     headers = auth_headers()
-    wallet_id = str(uuid.uuid4())
+    wallet_id = wallet_id_value()
     response = await client.post(
         "/api/v1/transactions/transfer",
         headers=headers,
@@ -113,8 +113,8 @@ async def test_transfer_rejects_invalid_currency(client: AsyncClient) -> None:
 async def test_transfer_rejects_duplicate_reference_id(
     client: AsyncClient, fake_wallet_client: FakeWalletServiceClient
 ) -> None:
-    from_wallet = uuid.uuid4()
-    to_wallet = uuid.uuid4()
+    from_wallet = wallet_id_value()
+    to_wallet = wallet_id_value()
     fake_wallet_client.seed(from_wallet, Decimal("1000.00"))
 
     headers = auth_headers()
@@ -126,6 +126,10 @@ async def test_transfer_rejects_duplicate_reference_id(
     first = await client.post("/api/v1/transactions/transfer", headers=headers, json=payload)
     assert first.status_code == 201
 
+    second = await client.post("/api/v1/transactions/transfer", headers=headers, json=payload)
+    assert second.status_code == 201
+    assert second.json()["id"] == first.json()["id"]
+    payload["amount"] = "1.23"
     second = await client.post("/api/v1/transactions/transfer", headers=headers, json=payload)
     assert second.status_code == 409
     assert second.json()["type"] == "https://errors.finflow.com/duplicate_transaction_reference"
@@ -146,8 +150,8 @@ async def test_get_nonexistent_transaction_returns_404(client: AsyncClient) -> N
 async def test_get_transaction_after_transfer(
     client: AsyncClient, fake_wallet_client: FakeWalletServiceClient
 ) -> None:
-    from_wallet = uuid.uuid4()
-    to_wallet = uuid.uuid4()
+    from_wallet = wallet_id_value()
+    to_wallet = wallet_id_value()
     fake_wallet_client.seed(from_wallet, Decimal("500.00"))
 
     headers = auth_headers()
@@ -168,8 +172,8 @@ async def test_list_transactions(
 ) -> None:
     headers = auth_headers()
     for _ in range(3):
-        from_wallet = uuid.uuid4()
-        to_wallet = uuid.uuid4()
+        from_wallet = wallet_id_value()
+        to_wallet = wallet_id_value()
         fake_wallet_client.seed(from_wallet, Decimal("1000.00"))
         await client.post(
             "/api/v1/transactions/transfer",
@@ -191,8 +195,8 @@ async def test_list_transactions_filters_by_status(
 ) -> None:
     headers = auth_headers()
 
-    success_from = uuid.uuid4()
-    success_to = uuid.uuid4()
+    success_from = wallet_id_value()
+    success_to = wallet_id_value()
     fake_wallet_client.seed(success_from, Decimal("1000.00"))
     await client.post(
         "/api/v1/transactions/transfer",
@@ -200,8 +204,8 @@ async def test_list_transactions_filters_by_status(
         json=_transfer_payload(from_wallet_id=str(success_from), to_wallet_id=str(success_to)),
     )
 
-    failed_from = uuid.uuid4()
-    failed_to = uuid.uuid4()
+    failed_from = wallet_id_value()
+    failed_to = wallet_id_value()
     fake_wallet_client.seed(failed_from, Decimal("0.00"))  # insufficient funds
     await client.post(
         "/api/v1/transactions/transfer",

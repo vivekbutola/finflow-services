@@ -38,8 +38,8 @@ class TransactionRepository:
         self,
         *,
         reference_id: str,
-        from_wallet_id: uuid.UUID,
-        to_wallet_id: uuid.UUID,
+        from_wallet_id: str,
+        to_wallet_id: str,
         amount,
         currency: str,
         initiated_by_user_id: uuid.UUID,
@@ -76,8 +76,7 @@ class TransactionRepository:
         # needed.
         transaction.status = status
         transaction.updated_at = datetime.now(timezone.utc)
-        if failure_reason is not None:
-            transaction.failure_reason = failure_reason
+        transaction.failure_reason = failure_reason[:255] if failure_reason else None
         await self._session.flush()
         return transaction
 
@@ -85,11 +84,15 @@ class TransactionRepository:
         self,
         *,
         status: TransactionStatus | None = None,
-        wallet_id: uuid.UUID | None = None,
+        actor_id: uuid.UUID,
+        wallet_id: str | None = None,
         page: int = 1,
         page_size: int = 20,
     ) -> tuple[list[Transaction], int]:
-        filters = []
+        filters = [
+            (Transaction.initiated_by_user_id == actor_id)
+            | (Transaction.recipient_user_id == actor_id)
+        ]
         if status is not None:
             filters.append(Transaction.status == status)
         if wallet_id is not None:
@@ -106,7 +109,7 @@ class TransactionRepository:
         for f in filters:
             list_stmt = list_stmt.where(f)
         list_stmt = (
-            list_stmt.order_by(Transaction.created_at.desc())
+            list_stmt.order_by(Transaction.created_at.desc(), Transaction.id.desc())
             .offset((page - 1) * page_size)
             .limit(page_size)
         )

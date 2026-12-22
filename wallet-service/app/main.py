@@ -6,6 +6,7 @@ from fastapi.responses import JSONResponse, Response
 
 from app.api.v1.endpoints import health as health_endpoints
 from app.api.v1.router import api_router
+from app.api.v1.endpoints import internal_wallet
 from app.core.config import settings
 from app.core.exceptions import AppException
 from app.core.logging import configure_logging, get_logger
@@ -82,6 +83,7 @@ def create_app() -> FastAPI:
     # orchestrators (Kubernetes, ECS, ALB) can probe a stable path.
     app.include_router(health_endpoints.router)
     app.include_router(api_router, prefix=settings.API_V1_PREFIX)
+    app.include_router(internal_wallet.router, prefix="/internal/v1")
 
     @app.get("/metrics", include_in_schema=False)
     async def metrics() -> Response:

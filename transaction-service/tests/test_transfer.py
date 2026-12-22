@@ -9,7 +9,7 @@ from decimal import Decimal
 import pytest
 from httpx import AsyncClient
 
-from tests.conftest import FakeWalletServiceClient, auth_headers
+from tests.conftest import FakeWalletServiceClient, auth_headers, wallet_id_value
 
 pytestmark = pytest.mark.asyncio
 
@@ -17,8 +17,8 @@ pytestmark = pytest.mark.asyncio
 def _transfer_payload(**overrides) -> dict:
     payload = {
         "reference_id": str(uuid.uuid4()),
-        "from_wallet_id": str(uuid.uuid4()),
-        "to_wallet_id": str(uuid.uuid4()),
+        "from_wallet_id": wallet_id_value(),
+        "to_wallet_id": wallet_id_value(),
         "amount": "250.00",
         "currency": "INR",
     }
@@ -32,8 +32,8 @@ def _transfer_payload(**overrides) -> dict:
 async def test_successful_transfer_debits_and_credits_wallets(
     client: AsyncClient, fake_wallet_client: FakeWalletServiceClient
 ) -> None:
-    from_wallet = uuid.uuid4()
-    to_wallet = uuid.uuid4()
+    from_wallet = wallet_id_value()
+    to_wallet = wallet_id_value()
     fake_wallet_client.seed(from_wallet, Decimal("1000.00"))
 
     reference_id = str(uuid.uuid4())
@@ -58,18 +58,18 @@ async def test_successful_transfer_debits_and_credits_wallets(
     assert fake_wallet_client.balances[from_wallet] == Decimal("750.00")
     assert fake_wallet_client.balances[to_wallet] == Decimal("250.00")
 
-    # Debit happened before credit, both using the caller-supplied reference_id.
+    # Debit happened before credit, using distinct internal references.
     assert fake_wallet_client.calls == [
-        ("debit", from_wallet, Decimal("250.00"), reference_id),
-        ("credit", to_wallet, Decimal("250.00"), reference_id),
+        ("debit", from_wallet, Decimal("250.00"), f"TX-{body['id']}-DEBIT"),
+        ("credit", to_wallet, Decimal("250.00"), f"TX-{body['id']}-CREDIT"),
     ]
 
 
 async def test_successful_transfer_audit_trail_is_complete(
     client: AsyncClient, fake_wallet_client: FakeWalletServiceClient, db_session
 ) -> None:
-    from_wallet = uuid.uuid4()
-    to_wallet = uuid.uuid4()
+    from_wallet = wallet_id_value()
+    to_wallet = wallet_id_value()
     fake_wallet_client.seed(from_wallet, Decimal("500.00"))
 
     created = await client.post(
@@ -99,8 +99,8 @@ async def test_successful_transfer_audit_trail_is_complete(
 async def test_transfer_fails_when_source_has_insufficient_funds(
     client: AsyncClient, fake_wallet_client: FakeWalletServiceClient
 ) -> None:
-    from_wallet = uuid.uuid4()
-    to_wallet = uuid.uuid4()
+    from_wallet = wallet_id_value()
+    to_wallet = wallet_id_value()
     fake_wallet_client.seed(from_wallet, Decimal("10.00"))
 
     response = await client.post(
@@ -126,8 +126,8 @@ async def test_transfer_fails_when_source_has_insufficient_funds(
 async def test_transfer_fails_when_source_wallet_is_frozen(
     client: AsyncClient, fake_wallet_client: FakeWalletServiceClient
 ) -> None:
-    from_wallet = uuid.uuid4()
-    to_wallet = uuid.uuid4()
+    from_wallet = wallet_id_value()
+    to_wallet = wallet_id_value()
     fake_wallet_client.seed(from_wallet, Decimal("1000.00"))
     fake_wallet_client.frozen_wallets.add(from_wallet)
 
@@ -144,8 +144,8 @@ async def test_transfer_fails_when_source_wallet_is_frozen(
 async def test_transfer_fails_when_source_wallet_missing(
     client: AsyncClient, fake_wallet_client: FakeWalletServiceClient
 ) -> None:
-    from_wallet = uuid.uuid4()
-    to_wallet = uuid.uuid4()
+    from_wallet = wallet_id_value()
+    to_wallet = wallet_id_value()
     fake_wallet_client.missing_wallets.add(from_wallet)
 
     response = await client.post(
@@ -164,8 +164,8 @@ async def test_transfer_fails_when_source_wallet_missing(
 async def test_transfer_compensates_source_wallet_when_credit_fails(
     client: AsyncClient, fake_wallet_client: FakeWalletServiceClient
 ) -> None:
-    from_wallet = uuid.uuid4()
-    to_wallet = uuid.uuid4()
+    from_wallet = wallet_id_value()
+    to_wallet = wallet_id_value()
     fake_wallet_client.seed(from_wallet, Decimal("1000.00"))
     fake_wallet_client.fail_credit_for.add(to_wallet)
 
@@ -192,17 +192,17 @@ async def test_transfer_compensates_source_wallet_when_credit_fails(
     assert fake_wallet_client.balances.get(to_wallet, Decimal("0")) == Decimal("0")
 
     assert fake_wallet_client.calls == [
-        ("debit", from_wallet, Decimal("250.00"), reference_id),
-        ("credit", to_wallet, Decimal("250.00"), reference_id),
-        ("credit", from_wallet, Decimal("250.00"), f"{reference_id}-COMPENSATION"),
+        ("debit", from_wallet, Decimal("250.00"), f"TX-{body['id']}-DEBIT"),
+        ("credit", to_wallet, Decimal("250.00"), f"TX-{body['id']}-CREDIT"),
+        ("credit", from_wallet, Decimal("250.00"), f"TX-{body['id']}-COMPENSATION"),
     ]
 
 
 async def test_transfer_compensation_failure_is_recorded(
     client: AsyncClient, fake_wallet_client: FakeWalletServiceClient, db_session
 ) -> None:
-    from_wallet = uuid.uuid4()
-    to_wallet = uuid.uuid4()
+    from_wallet = wallet_id_value()
+    to_wallet = wallet_id_value()
     fake_wallet_client.seed(from_wallet, Decimal("1000.00"))
     fake_wallet_client.fail_credit_for.add(to_wallet)
     # The debit succeeds and the destination credit fails as usual, entering
@@ -219,8 +219,8 @@ async def test_transfer_compensation_failure_is_recorded(
 
     assert created.status_code == 201
     body = created.json()
-    assert body["status"] == "FAILED"
-    assert "compensation_failed" in body["failure_reason"]
+    assert body["status"] == "PENDING"
+    assert body["failure_reason"] == "manual_reconciliation_required: COMPENSATION_FAILED"
 
     from app.repositories.audit_repository import TransactionAuditRepository
 
@@ -228,7 +228,7 @@ async def test_transfer_compensation_failure_is_recorded(
     entries = await audit_repo.list_for_transaction(uuid.UUID(body["id"]))
     actions = [entry.action for entry in entries]
     assert "COMPENSATION_FAILED" in actions
-    assert "TRANSFER_FAILED" in actions
+    assert "TRANSFER_FAILED" not in actions
 
 
 # --- Concurrency / idempotency ---------------------------------------------------
@@ -237,8 +237,8 @@ async def test_transfer_compensation_failure_is_recorded(
 async def test_duplicate_reference_id_does_not_double_move_funds(
     client: AsyncClient, fake_wallet_client: FakeWalletServiceClient
 ) -> None:
-    from_wallet = uuid.uuid4()
-    to_wallet = uuid.uuid4()
+    from_wallet = wallet_id_value()
+    to_wallet = wallet_id_value()
     fake_wallet_client.seed(from_wallet, Decimal("1000.00"))
 
     reference_id = str(uuid.uuid4())
@@ -254,7 +254,8 @@ async def test_duplicate_reference_id_does_not_double_move_funds(
     assert fake_wallet_client.balances[from_wallet] == Decimal("900.00")
 
     second = await client.post("/api/v1/transactions/transfer", headers=auth_headers(), json=payload)
-    assert second.status_code == 409
+    assert second.status_code == 201
+    assert first.json()["id"] == second.json()["id"]
 
-    # Balance unaffected by the rejected duplicate.
+    # Balance unaffected by the replayed request.
     assert fake_wallet_client.balances[from_wallet] == Decimal("900.00")

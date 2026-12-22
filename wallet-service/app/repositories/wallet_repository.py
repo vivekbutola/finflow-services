@@ -30,6 +30,24 @@ class WalletRepository:
         )
         return result.scalar_one_or_none()
 
+    async def get_by_wallet_id(self, wallet_id: str) -> Wallet | None:
+        """Retrieve a wallet using its public wallet identifier."""
+        result = await self._session.execute(
+            select(Wallet).where(Wallet.wallet_id == wallet_id)
+        )
+        return result.scalar_one_or_none()
+
+    async def get_for_update_by_wallet_id(
+        self, wallet_id: str
+    ) -> Wallet | None:
+        """Retrieve and acquire a pessimistic row lock on a wallet."""
+        result = await self._session.execute(
+            select(Wallet)
+            .where(Wallet.wallet_id == wallet_id)
+            .with_for_update()
+        )
+        return result.scalar_one_or_none()
+
     async def create(self, *, user_id: uuid.UUID) -> Wallet:
         wallet = Wallet(
             user_id=user_id,

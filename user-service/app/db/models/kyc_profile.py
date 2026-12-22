@@ -35,7 +35,8 @@ class KycProfile(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     )
 
     kyc_status: Mapped[KycStatus] = mapped_column(
-        Enum(KycStatus, name="kyc_status", native_enum=True),
+        Enum(KycStatus, name="kyc_status", native_enum=True,
+             values_callable=lambda members: [member.value for member in members]),
         nullable=False,
         default=KycStatus.PENDING,
     )

@@ -7,6 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import (
     ConcurrencyConflictError,
+    IdempotencyConflictError,
     InsufficientBalanceError,
     WalletAlreadyExistsError,
     WalletCloseBalanceNotZeroError,
@@ -14,6 +15,14 @@ from app.core.exceptions import (
     WalletFrozenError,
     WalletNotFoundError,
     WalletNotFrozenError,
+    WalletOwnershipError,
+    UnsupportedCurrencyError,
+)
+from app.core.financial_validation import (
+    validate_amount,
+    validate_currency,
+    validate_reference_id,
+    validate_resulting_balance,
 )
 from app.core.logging import get_logger
 from app.core.metrics import (
@@ -134,100 +143,139 @@ class WalletService:
     # ----------------------------------------------------------------
 
     async def credit(
-        self, user_id: uuid.UUID, *, amount: Decimal, reference_id: str
-    ) -> tuple[Wallet, WalletLedger]:
-        try:
-            wallet = await self.wallets.get_for_update_by_user_id(user_id)
-            if wallet is None:
-                raise WalletNotFoundError()
+        self,
+        wallet_id: str,
+        *,
+        amount: Decimal,
+        currency: str,
+        reference_id: str,
+    ) -> tuple[Wallet, WalletLedger, bool]:
+        """Credit a wallet through a trusted internal service."""
 
-            self._assert_operable(wallet, operation="credit")
-
-            existing_entry = await self.ledger.get_by_wallet_and_reference(wallet.id, reference_id)
-            if existing_entry is not None:
-                # Idempotent replay: the same reference_id was already
-                # processed, so we return the prior result unchanged rather
-                # than crediting the wallet a second time. No writes have
-                # occurred yet, so there is nothing to roll back — the only
-                # statements issued so far are the SELECT ... FOR UPDATE and
-                # this lookup. Explicitly rolling back here would expire the
-                # `wallet`/`existing_entry` ORM objects; since this is an
-                # AsyncSession, any subsequent synchronous attribute access
-                # (e.g. while building the response) would then raise
-                # MissingGreenlet. The pending (read-only) transaction is
-                # safely discarded by get_db()'s session.close() once the
-                # request completes.
-                logger.info(
-                    "wallet_credit_idempotent_replay",
-                    extra={"wallet_id": wallet.wallet_id, "reference_id": reference_id},
-                )
-                return wallet, existing_entry
-
-            balance_before = wallet.balance
-            balance_after = balance_before + amount
-            wallet.balance = balance_after
-
-            await self.wallets.save(wallet)
-            entry = await self.ledger.create(
-                wallet_id=wallet.id,
-                entry_type=LedgerEntryType.CREDIT,
-                amount=amount,
-                balance_before=balance_before,
-                balance_after=balance_after,
-                reference_id=reference_id,
-            )
-
-            await self._session.commit()
-        except StaleDataError as exc:
-            await self._session.rollback()
-            raise ConcurrencyConflictError(
-                "Wallet was modified concurrently; please retry the request"
-            ) from exc
-
-        wallet_credit_total.inc()
-        wallet_balance_operations_total.labels(operation="credit", outcome="success").inc()
-        logger.info(
-            "wallet_credited",
-            extra={"wallet_id": wallet.wallet_id, "amount": str(amount), "reference_id": reference_id},
+        return await self._apply_balance_operation(
+            wallet_id=wallet_id,
+            amount=amount,
+            currency=currency,
+            reference_id=reference_id,
+            entry_type=LedgerEntryType.CREDIT,
         )
-        return wallet, entry
 
     async def debit(
-        self, user_id: uuid.UUID, *, amount: Decimal, reference_id: str
-    ) -> tuple[Wallet, WalletLedger]:
+        self,
+        wallet_id: str,
+        *,
+        actor_user_id: uuid.UUID,
+        amount: Decimal,
+        currency: str,
+        reference_id: str,
+    ) -> tuple[Wallet, WalletLedger, bool]:
+        """Debit a wallet owned by the transaction initiator."""
+
+        return await self._apply_balance_operation(
+            wallet_id=wallet_id,
+            actor_user_id=actor_user_id,
+            amount=amount,
+            currency=currency,
+            reference_id=reference_id,
+            entry_type=LedgerEntryType.DEBIT,
+        )
+
+    async def _apply_balance_operation(
+        self,
+        *,
+        wallet_id: str,
+        amount: Decimal,
+        currency: str,
+        reference_id: str,
+        entry_type: LedgerEntryType,
+        actor_user_id: uuid.UUID | None = None,
+    ) -> tuple[Wallet, WalletLedger, bool]:
+        """Apply an atomic and idempotent financial operation."""
+
+        operation = entry_type.value.lower()
+
+        amount = validate_amount(amount)
+        currency = validate_currency(currency)
+        reference_id = validate_reference_id(reference_id)
+
         try:
-            wallet = await self.wallets.get_for_update_by_user_id(user_id)
+            wallet = await self.wallets.get_for_update_by_wallet_id(
+                wallet_id
+            )
+
             if wallet is None:
                 raise WalletNotFoundError()
 
-            self._assert_operable(wallet, operation="debit")
+            if entry_type == LedgerEntryType.DEBIT:
+                if (
+                    not isinstance(actor_user_id, uuid.UUID)
+                    or wallet.user_id != actor_user_id
+                ):
+                    raise WalletOwnershipError()
 
-            existing_entry = await self.ledger.get_by_wallet_and_reference(wallet.id, reference_id)
+            if wallet.currency != currency:
+                raise UnsupportedCurrencyError(
+                    "Requested currency does not match wallet currency."
+                )
+
+            existing_entry = await self.ledger.get_by_wallet_and_reference(
+                wallet.id,
+                reference_id,
+            )
+
             if existing_entry is not None:
-                # See the identical comment in credit() above: no writes
-                # have occurred yet, so we must not roll back here — doing
-                # so would expire these ORM objects and crash response
-                # serialization with MissingGreenlet.
+                if (
+                    existing_entry.entry_type != entry_type
+                    or existing_entry.amount != amount
+                ):
+                    raise IdempotencyConflictError()
+
+                # Release the row lock without expiring ORM attributes.
+                await self._session.commit()
+
                 logger.info(
-                    "wallet_debit_idempotent_replay",
-                    extra={"wallet_id": wallet.wallet_id, "reference_id": reference_id},
-                )
-                return wallet, existing_entry
-
-            if wallet.balance < amount:
-                wallet_balance_operations_total.labels(operation="debit", outcome="insufficient_funds").inc()
-                raise InsufficientBalanceError(
-                    f"Wallet balance {wallet.balance} is insufficient for a debit of {amount}"
+                    "wallet_operation_idempotent_replay",
+                    extra={
+                        "wallet_id": wallet.wallet_id,
+                        "reference_id": reference_id,
+                        "operation": operation,
+                    },
                 )
 
-            balance_before = wallet.balance
-            balance_after = balance_before - amount
+                wallet_balance_operations_total.labels(
+                    operation=operation,
+                    outcome="replayed",
+                ).inc()
+
+                return wallet, existing_entry, True
+
+            self._assert_operable(wallet, operation=operation)
+
+            balance_before = validate_resulting_balance(wallet.balance)
+
+            if entry_type == LedgerEntryType.DEBIT:
+                if balance_before < amount:
+                    wallet_balance_operations_total.labels(
+                        operation=operation,
+                        outcome="insufficient_funds",
+                    ).inc()
+
+                    raise InsufficientBalanceError()
+
+                balance_after = balance_before - amount
+
+            else:
+                balance_after = balance_before + amount
+
+            balance_after = validate_resulting_balance(balance_after)
+
             wallet.balance = balance_after
 
             await self.wallets.save(wallet)
+
             entry = await self.ledger.create(
                 wallet_id=wallet.id,
-                entry_type=LedgerEntryType.DEBIT,
+                entry_type=entry_type,
                 amount=amount,
                 balance_before=balance_before,
                 balance_after=balance_after,
@@ -235,19 +283,39 @@ class WalletService:
             )
 
             await self._session.commit()
+
         except StaleDataError as exc:
             await self._session.rollback()
+
             raise ConcurrencyConflictError(
                 "Wallet was modified concurrently; please retry the request"
             ) from exc
 
-        wallet_debit_total.inc()
-        wallet_balance_operations_total.labels(operation="debit", outcome="success").inc()
+        except Exception:
+            await self._session.rollback()
+            raise
+
+        if entry_type == LedgerEntryType.CREDIT:
+            wallet_credit_total.inc()
+        else:
+            wallet_debit_total.inc()
+
+        wallet_balance_operations_total.labels(
+            operation=operation,
+            outcome="success",
+        ).inc()
+
         logger.info(
-            "wallet_debited",
-            extra={"wallet_id": wallet.wallet_id, "amount": str(amount), "reference_id": reference_id},
+            "wallet_balance_operation_completed",
+            extra={
+                "wallet_id": wallet.wallet_id,
+                "operation": operation,
+                "amount": str(amount),
+                "reference_id": reference_id,
+            },
         )
-        return wallet, entry
+
+        return wallet, entry, False
 
     # ----------------------------------------------------------------
     # Internal helpers

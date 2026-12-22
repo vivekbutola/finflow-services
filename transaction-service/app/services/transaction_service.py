@@ -1,10 +1,13 @@
 import uuid
-from decimal import Decimal
+from sqlalchemy.exc import IntegrityError
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import (
     AppException,
+    WalletOperationUnknownError,
+    WalletIdempotencyConflictError,
+    WalletOwnershipError,
     DuplicateTransactionReferenceError,
     ReversalFailedError,
     TransactionNotFoundError,
@@ -20,8 +23,21 @@ from app.services.wallet_client import WalletServiceClient
 
 logger = get_logger(__name__)
 
-_REVERSAL_SUFFIX = "-REVERSAL"
-_COMPENSATION_SUFFIX = "-COMPENSATION"
+_UNCERTAIN = (WalletOperationUnknownError, WalletIdempotencyConflictError)
+
+
+def _replay(existing: Transaction, actor: uuid.UUID, payload: TransferRequest) -> Transaction:
+    if (
+        existing.initiated_by_user_id != actor
+        or existing.amount != payload.amount
+        or existing.currency != payload.currency
+        or existing.from_wallet_id != payload.from_wallet_id
+        or existing.to_wallet_id != payload.to_wallet_id
+    ):
+        raise DuplicateTransactionReferenceError()
+    if existing.failure_reason == "wallet_ownership_violation":
+        raise WalletOwnershipError()
+    return existing
 
 
 class TransactionService:
@@ -49,17 +65,26 @@ class TransactionService:
     ) -> Transaction:
         existing = await self.transactions.get_by_reference_id(payload.reference_id)
         if existing is not None:
-            raise DuplicateTransactionReferenceError()
+            return _replay(existing, initiated_by_user_id, payload)
 
-        transaction = await self.transactions.create(
-            reference_id=payload.reference_id,
-            from_wallet_id=payload.from_wallet_id,
-            to_wallet_id=payload.to_wallet_id,
-            amount=payload.amount,
-            currency=payload.currency,
-            initiated_by_user_id=initiated_by_user_id,
-            status=TransactionStatus.PENDING,
-        )
+        try:
+            transaction = await self.transactions.create(
+                reference_id=payload.reference_id,
+                from_wallet_id=payload.from_wallet_id,
+                to_wallet_id=payload.to_wallet_id,
+                amount=payload.amount,
+                currency=payload.currency,
+                initiated_by_user_id=initiated_by_user_id,
+                status=TransactionStatus.PENDING,
+            )
+        except IntegrityError:
+            # The unique index arbitrates concurrent first requests.
+            await self._session.rollback()
+            winner = await self.transactions.get_by_reference_id(payload.reference_id)
+            if winner is None:
+                raise
+            return _replay(winner, initiated_by_user_id, payload)
+
         await self.audit.log(
             transaction_id=transaction.id,
             action="TRANSFER_INITIATED",
@@ -80,8 +105,15 @@ class TransactionService:
         # --- Phase 1: debit the source wallet -----------------------------
         try:
             await self.wallet_client.debit(
-                payload.from_wallet_id, payload.amount, payload.reference_id
+                payload.from_wallet_id, payload.amount, f"TX-{transaction.id}-DEBIT",
+                actor_user_id=initiated_by_user_id, currency=payload.currency,
             )
+        except WalletOwnershipError:
+            await self._fail(transaction, action="DEBIT_DENIED", reason="wallet_ownership_violation")
+            raise
+        except _UNCERTAIN:
+            await self._review(transaction, "DEBIT_UNCONFIRMED")
+            return transaction
         except AppException as exc:
             await self._fail(transaction, action="DEBIT_FAILED", reason=str(exc.detail))
             transaction_transfer_total.labels(outcome="failed").inc()
@@ -92,12 +124,18 @@ class TransactionService:
 
         # --- Phase 2: credit the destination wallet ------------------------
         try:
-            await self.wallet_client.credit(
-                payload.to_wallet_id, payload.amount, payload.reference_id
+            transaction.recipient_user_id = await self.wallet_client.credit(
+                payload.to_wallet_id, payload.amount, f"TX-{transaction.id}-CREDIT",
+                currency=payload.currency,
             )
+        except _UNCERTAIN:
+            # A lost credit response is not evidence that a refund is safe.
+            await self._review(transaction, "CREDIT_UNCONFIRMED")
+            return transaction
         except AppException as exc:
             await self._compensate_failed_credit(transaction, original_error=str(exc.detail))
-            transaction_transfer_total.labels(outcome="failed").inc()
+            if transaction.status == TransactionStatus.FAILED:
+                transaction_transfer_total.labels(outcome="failed").inc()
             return transaction
 
         await self.audit.log(transaction_id=transaction.id, action="CREDIT_SUCCEEDED")
@@ -115,7 +153,7 @@ class TransactionService:
     async def _compensate_failed_credit(self, transaction: Transaction, *, original_error: str) -> None:
         """The debit succeeded but the credit didn't — refund the source
         wallet so money isn't stranded mid-transfer, then mark the
-        transaction FAILED either way."""
+        transaction FAILED only after the refund is confirmed."""
         await self.audit.log(
             transaction_id=transaction.id,
             action="CREDIT_FAILED",
@@ -127,7 +165,8 @@ class TransactionService:
             await self.wallet_client.credit(
                 transaction.from_wallet_id,
                 transaction.amount,
-                f"{transaction.reference_id}{_COMPENSATION_SUFFIX}",
+                f"TX-{transaction.id}-COMPENSATION",
+                currency=transaction.currency,
             )
             await self.audit.log(transaction_id=transaction.id, action="DEBIT_COMPENSATED")
             await self.transactions.update_status(
@@ -135,33 +174,26 @@ class TransactionService:
                 status=TransactionStatus.FAILED,
                 failure_reason=f"credit_failed_and_compensated: {original_error}",
             )
-        except AppException as comp_exc:
-            # The refund itself failed — this needs a human/alerting system,
-            # not a silent retry, since money may now be stuck in limbo.
-            await self.audit.log(
-                transaction_id=transaction.id,
-                action="COMPENSATION_FAILED",
-                metadata={"error": str(comp_exc.detail)},
-            )
-            logger.error(
-                "transfer_compensation_failed",
-                extra={
-                    "transaction_id": str(transaction.id),
-                    "reference_id": transaction.reference_id,
-                    "original_error": original_error,
-                    "compensation_error": str(comp_exc.detail),
-                },
-            )
-            await self.transactions.update_status(
-                transaction,
-                status=TransactionStatus.FAILED,
-                failure_reason=(
-                    f"credit_failed_compensation_failed: {original_error} / {comp_exc.detail}"
-                ),
-            )
+        except _UNCERTAIN:
+            await self._review(transaction, "COMPENSATION_UNCONFIRMED")
+            return
+        except AppException:
+            await self._review(transaction, "COMPENSATION_FAILED")
+            return
 
         await self.audit.log(transaction_id=transaction.id, action="TRANSFER_FAILED")
         await self._session.commit()
+
+    async def _review(self, transaction: Transaction, action: str) -> None:
+        await self.transactions.update_status(
+            transaction, status=TransactionStatus.PENDING,
+            failure_reason=f"manual_reconciliation_required: {action}",
+        )
+        await self.audit.log(transaction_id=transaction.id, action=action)
+        await self._session.commit()
+        metric = transaction_reversal_total if action.startswith("REVERSAL") else transaction_transfer_total
+        metric.labels(outcome="pending_review").inc()
+        logger.error(action, extra={"transaction_id": str(transaction.id)})
 
     async def _fail(self, transaction: Transaction, *, action: str, reason: str) -> None:
         await self.audit.log(
@@ -182,17 +214,26 @@ class TransactionService:
     # reverse_transaction
     # ----------------------------------------------------------------
 
-    async def reverse_transaction(self, transaction_id: uuid.UUID, *, reason: str | None) -> Transaction:
+    async def reverse_transaction(self, transaction_id: uuid.UUID, *, actor_id: uuid.UUID, reason: str | None) -> Transaction:
         transaction = await self.transactions.get_for_update_by_id(transaction_id)
-        if transaction is None:
+        if transaction is None or actor_id not in (
+            transaction.initiated_by_user_id, transaction.recipient_user_id
+        ):
             raise TransactionNotFoundError()
+        if transaction.status == TransactionStatus.REVERSED and actor_id == transaction.recipient_user_id:
+            return transaction
         if not transaction.is_reversible():
             raise TransactionNotReversibleError(
                 f"Transaction status is '{transaction.status.value}'; only a SUCCESS "
                 "transaction that has not already been reversed can be reversed"
             )
 
-        reversal_reference = f"{transaction.reference_id}{_REVERSAL_SUFFIX}"
+        if transaction.recipient_user_id != actor_id:
+            raise WalletOwnershipError("Only the recipient may return a transfer")
+
+        # Claim under SELECT FOR UPDATE before releasing the lock for HTTP.
+        await self.transactions.update_status(transaction, status=TransactionStatus.PENDING)
+        reversal_reference = f"TX-{transaction.id}-REVERSAL"
 
         await self.audit.log(
             transaction_id=transaction.id,
@@ -204,9 +245,14 @@ class TransactionService:
         # --- Phase 1: claw back the funds from the destination wallet -----
         try:
             await self.wallet_client.debit(
-                transaction.to_wallet_id, transaction.amount, reversal_reference
+                transaction.to_wallet_id, transaction.amount, reversal_reference,
+                actor_user_id=actor_id, currency=transaction.currency,
             )
+        except _UNCERTAIN:
+            await self._review(transaction, "REVERSAL_DEBIT_UNCONFIRMED")
+            return transaction
         except AppException as exc:
+            await self.transactions.update_status(transaction, status=TransactionStatus.SUCCESS)
             await self.audit.log(
                 transaction_id=transaction.id,
                 action="REVERSAL_FAILED",
@@ -224,26 +270,15 @@ class TransactionService:
         # --- Phase 2: return the funds to the original source wallet ------
         try:
             await self.wallet_client.credit(
-                transaction.from_wallet_id, transaction.amount, reversal_reference
+                transaction.from_wallet_id, transaction.amount, reversal_reference,
+                currency=transaction.currency,
             )
+        except _UNCERTAIN:
+            await self._review(transaction, "REVERSAL_CREDIT_UNCONFIRMED")
+            return transaction
         except AppException as exc:
-            # Funds were pulled from the destination but not yet returned to
-            # the source — flag loudly for manual reconciliation rather than
-            # silently leaving the transaction in an ambiguous state.
-            await self.audit.log(
-                transaction_id=transaction.id,
-                action="REVERSAL_CREDIT_FAILED",
-                metadata={"error": str(exc.detail)},
-            )
-            logger.error(
-                "reversal_credit_failed_requires_manual_reconciliation",
-                extra={"transaction_id": str(transaction.id), "reference_id": transaction.reference_id},
-            )
-            await self._session.commit()
-            transaction_reversal_total.labels(outcome="failed").inc()
-            raise ReversalFailedError(
-                f"Funds were reclaimed but could not be returned to the source wallet: {exc.detail}"
-            ) from exc
+            await self._review(transaction, "REVERSAL_CREDIT_FAILED")
+            raise ReversalFailedError("Return requires manual reconciliation") from exc
 
         await self.transactions.update_status(transaction, status=TransactionStatus.REVERSED)
         await self.audit.log(
@@ -264,9 +299,11 @@ class TransactionService:
     # Queries
     # ----------------------------------------------------------------
 
-    async def get_transaction(self, transaction_id: uuid.UUID) -> Transaction:
+    async def get_transaction(self, transaction_id: uuid.UUID, *, actor_id: uuid.UUID) -> Transaction:
         transaction = await self.transactions.get_by_id(transaction_id)
-        if transaction is None:
+        if transaction is None or actor_id not in (
+            transaction.initiated_by_user_id, transaction.recipient_user_id
+        ):
             raise TransactionNotFoundError()
         return transaction
 
@@ -274,10 +311,11 @@ class TransactionService:
         self,
         *,
         status: TransactionStatus | None = None,
-        wallet_id: uuid.UUID | None = None,
+        actor_id: uuid.UUID,
+        wallet_id: str | None = None,
         page: int = 1,
         page_size: int = 20,
     ) -> tuple[list[Transaction], int]:
         return await self.transactions.list_paginated(
-            status=status, wallet_id=wallet_id, page=page, page_size=page_size
+            actor_id=actor_id, status=status, wallet_id=wallet_id, page=page, page_size=page_size
         )

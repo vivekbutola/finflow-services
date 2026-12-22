@@ -236,7 +236,7 @@ The image is a non-root multi-stage build (`python:3.12-slim`), runs under `guni
 createdb user_service_test_db
 pip install -r requirements.txt
 DATABASE_URL=postgresql+asyncpg://user_service:user_service_password@localhost:5432/user_service_db \
-JWT_SECRET_KEY=test-secret-key-that-is-at-least-32-chars-long \
+JWT_SECRET_KEY="$(openssl rand -hex 32)" \
 pytest -v
 ```
 

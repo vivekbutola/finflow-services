@@ -12,7 +12,7 @@ from app.db.base import Base
 from app.db.models import Wallet, WalletLedger  # noqa: F401 (registers metadata)
 
 config = context.config
-config.set_main_option("sqlalchemy.url", settings.DATABASE_URL)
+config.set_main_option("sqlalchemy.url", settings.DATABASE_URL.replace("%", "%%"))
 
 if config.config_file_name is not None:
     fileConfig(config.config_file_name)
