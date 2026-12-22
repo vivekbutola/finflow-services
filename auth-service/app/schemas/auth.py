@@ -11,6 +11,8 @@ _PASSWORD_SPECIAL = re.compile(r"[^A-Za-z0-9]")
 
 
 def _validate_password_strength(value: str) -> str:
+    if len(value.encode()) > 72:
+        raise ValueError("Password cannot exceed 72 UTF-8 bytes")
     if len(value) < settings.PASSWORD_MIN_LENGTH:
         raise ValueError(
             f"Password must be at least {settings.PASSWORD_MIN_LENGTH} characters long"

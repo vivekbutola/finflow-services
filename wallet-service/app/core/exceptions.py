@@ -90,3 +90,31 @@ class ConcurrencyConflictError(AppException):
 
     status_code = 409
     error_type = "concurrency_conflict"
+
+
+class WalletOwnershipError(AppException):
+    """The authenticated user is not authorized to debit this wallet."""
+
+    status_code = 403
+    error_type = "wallet_ownership_violation"
+
+
+class IdempotencyConflictError(AppException):
+    """The reference ID has already been used with different operation details."""
+
+    status_code = 409
+    error_type = "idempotency_conflict"
+
+
+class UnsupportedCurrencyError(AppException):
+    """The requested currency is not supported by this wallet."""
+
+    status_code = 422
+    error_type = "unsupported_currency"
+
+
+class InvalidReferenceError(AppException):
+    """The financial operation reference is invalid."""
+
+    status_code = 422
+    error_type = "invalid_reference"

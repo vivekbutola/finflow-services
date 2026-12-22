@@ -29,7 +29,8 @@ class Address(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     )
 
     address_type: Mapped[AddressType] = mapped_column(
-        Enum(AddressType, name="address_type", native_enum=True),
+        Enum(AddressType, name="address_type", native_enum=True,
+             values_callable=lambda members: [member.value for member in members]),
         nullable=False,
         default=AddressType.RESIDENTIAL,
     )

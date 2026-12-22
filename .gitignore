@@ -1,0 +1,85 @@
+# ==========================================
+# Environment variables and secrets
+# ==========================================
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+credentials.json
+secrets.local.*
+
+# ==========================================
+# Python
+# ==========================================
+.venv/
+venv/
+env/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# ==========================================
+# Node.js and frontend
+# ==========================================
+node_modules/
+dist/
+build/
+coverage/
+.vite/
+*.tsbuildinfo
+
+# ==========================================
+# Logs and temporary files
+# ==========================================
+*.log
+*.tmp
+*.swp
+tmp/
+
+# ==========================================
+# Operating system and IDE
+# ==========================================
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+
+# ==========================================
+# Terraform
+# ==========================================
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfplan
+*.tfvars
+*.tfvars.json
+!*.example.tfvars
+crash.log
+crash.*.log
+
+# ==========================================
+# Kubernetes credentials
+# ==========================================
+kubeconfig
+kubeconfig.yaml
+
+# ==========================================
+# Local database files
+# ==========================================
+*.db
+*.sqlite
+*.sqlite3
+
+# ==========================================
+# Downloaded archives
+# ==========================================
+*.zip
+*.tar.gz

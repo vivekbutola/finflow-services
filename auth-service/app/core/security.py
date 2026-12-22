@@ -28,6 +28,8 @@ def hash_password(plain_password: str) -> str:
 
 
 def verify_password(plain_password: str, password_hash: str) -> bool:
+    if len(plain_password.encode()) > 72:
+        return False
     return pwd_context.verify(plain_password, password_hash)
 
 
@@ -74,12 +76,13 @@ def decode_access_token(token: str) -> dict[str, Any]:
             token,
             settings.JWT_SECRET_KEY,
             algorithms=[settings.JWT_ALGORITHM],
+            options={"require_exp": True, "require_aud": True, "require_sub": True},
             audience=settings.JWT_AUDIENCE,
             issuer=settings.JWT_ISSUER,
         )
     except jwt.ExpiredSignatureError as exc:
         raise TokenExpiredError("Access token has expired") from exc
-    except JWTError as exc:
+    except (JWTError, TypeError, ValueError, OverflowError) as exc:
         raise InvalidTokenError("Access token is invalid") from exc
 
     if payload.get("type") != "access":

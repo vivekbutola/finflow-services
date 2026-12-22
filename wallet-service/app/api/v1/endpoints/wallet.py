@@ -1,15 +1,18 @@
 import uuid
+from datetime import date, datetime, time, timedelta, timezone
+
+from fastapi import HTTPException
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.db.session import get_db
+from app.db.models.wallet_ledger import WalletLedger
+from app.schemas.wallet import WalletLedgerEntryResponse
 
 from fastapi import APIRouter, Depends, status
 
 from app.api.v1.dependencies import get_current_auth_user_id, get_wallet_service
-from app.schemas.wallet import (
-    WalletBalanceOperationResponse,
-    WalletCreditRequest,
-    WalletDebitRequest,
-    WalletLedgerEntryResponse,
-    WalletResponse,
-)
+from app.schemas.wallet import WalletResponse
 from app.services.wallet_service import WalletService
 
 router = APIRouter(prefix="/wallet", tags=["wallet"])
@@ -38,50 +41,6 @@ async def create_wallet(
     return WalletResponse.from_model(wallet)
 
 
-@router.post(
-    "/credit",
-    response_model=WalletBalanceOperationResponse,
-    summary="Credit funds into the current user's wallet",
-)
-async def credit_wallet(
-    payload: WalletCreditRequest,
-    user_id: uuid.UUID = Depends(get_current_auth_user_id),
-    wallet_service: WalletService = Depends(get_wallet_service),
-) -> WalletBalanceOperationResponse:
-    wallet, entry = await wallet_service.credit(
-        user_id, amount=payload.amount, reference_id=payload.reference_id
-    )
-    return WalletBalanceOperationResponse(
-        wallet_id=wallet.wallet_id,
-        available_balance=wallet.balance,
-        currency=wallet.currency,
-        status=wallet.status,
-        ledger_entry=WalletLedgerEntryResponse.model_validate(entry),
-    )
-
-
-@router.post(
-    "/debit",
-    response_model=WalletBalanceOperationResponse,
-    summary="Debit funds from the current user's wallet",
-)
-async def debit_wallet(
-    payload: WalletDebitRequest,
-    user_id: uuid.UUID = Depends(get_current_auth_user_id),
-    wallet_service: WalletService = Depends(get_wallet_service),
-) -> WalletBalanceOperationResponse:
-    wallet, entry = await wallet_service.debit(
-        user_id, amount=payload.amount, reference_id=payload.reference_id
-    )
-    return WalletBalanceOperationResponse(
-        wallet_id=wallet.wallet_id,
-        available_balance=wallet.balance,
-        currency=wallet.currency,
-        status=wallet.status,
-        ledger_entry=WalletLedgerEntryResponse.model_validate(entry),
-    )
-
-
 @router.post("/freeze", response_model=WalletResponse, summary="Freeze the current user's wallet")
 async def freeze_wallet(
     user_id: uuid.UUID = Depends(get_current_auth_user_id),
@@ -107,3 +66,28 @@ async def close_wallet(
 ) -> WalletResponse:
     wallet = await wallet_service.close_wallet(user_id)
     return WalletResponse.from_model(wallet)
+
+
+@router.get("/ledger", response_model=list[WalletLedgerEntryResponse])
+async def ledger(
+    start: date | None = None,
+    end: date | None = None,
+    user_id: uuid.UUID = Depends(get_current_auth_user_id),
+    wallet_service: WalletService = Depends(get_wallet_service),
+    session: AsyncSession = Depends(get_db),
+):
+    """UTC statement window. Reject truncation instead of reporting partial totals."""
+    wallet = await wallet_service.get_wallet(user_id)
+    stmt = select(WalletLedger).where(WalletLedger.wallet_id == wallet.id)
+    if start and end and start > end:
+        raise HTTPException(422, "Invalid date range")
+    if start:
+        stmt = stmt.where(WalletLedger.created_at >= datetime.combine(start, time.min, timezone.utc))
+    if end and end < date.max:
+        stop = datetime.combine(end + timedelta(days=1), time.min, timezone.utc)
+        stmt = stmt.where(WalletLedger.created_at < stop)
+    rows = await session.scalars(stmt.order_by(WalletLedger.created_at.desc(), WalletLedger.id.desc()).limit(501))
+    entries = list(rows)
+    if len(entries) > 500:
+        raise HTTPException(422, "Select a shorter statement period")
+    return entries

@@ -1,4 +1,4 @@
-import asyncio
+import os
 import uuid
 from collections.abc import AsyncGenerator
 from datetime import datetime, timedelta, timezone
@@ -26,15 +26,15 @@ TEST_DATABASE_URL = (
 )
 
 
-@pytest_asyncio.fixture(scope="session")
-def event_loop():
-    loop = asyncio.new_event_loop()
-    yield loop
-    loop.close()
-
-
 @pytest_asyncio.fixture()
 async def db_session() -> AsyncGenerator[AsyncSession, None]:
+    if os.getenv("FINFLOW_TEST_POSTGRES") != "1":
+        from tests.memory_session import memory_session
+
+        with memory_session() as session:
+            yield session
+        return
+
     engine = create_async_engine(TEST_DATABASE_URL)
     session_factory = async_sessionmaker(bind=engine, expire_on_commit=False)
 
@@ -50,6 +50,14 @@ async def db_session() -> AsyncGenerator[AsyncSession, None]:
     await engine.dispose()
 
 
+SENDER = uuid.uuid4()
+RECIPIENT = uuid.uuid4()
+
+
+def wallet_id_value() -> str:
+    return "WAL-" + uuid.uuid4().hex[:12].upper()
+
+
 class FakeWalletServiceClient:
     """In-memory stand-in for wallet-service's internal debit/credit API,
     used so these tests exercise transaction-service's own orchestration,
@@ -58,21 +66,23 @@ class FakeWalletServiceClient:
     can force specific wallets to fail in specific ways."""
 
     def __init__(self) -> None:
-        self.balances: dict[uuid.UUID, Decimal] = {}
-        self.frozen_wallets: set[uuid.UUID] = set()
-        self.missing_wallets: set[uuid.UUID] = set()
-        self.calls: list[tuple[str, uuid.UUID, Decimal, str]] = []
-        self.fail_credit_for: set[uuid.UUID] = set()
+        self.balances: dict[str, Decimal] = {}
+        self.frozen_wallets: set[str] = set()
+        self.missing_wallets: set[str] = set()
+        self.calls: list[tuple[str, str, Decimal, str]] = []
+        self.fail_credit_for: set[str] = set()
         # Unlike `fail_credit_for` (which exempts -COMPENSATION/-REVERSAL
         # references so the *happy* compensation/reversal path can succeed),
         # this fails a credit unconditionally -- used to simulate a
         # compensation or reversal-refund itself failing.
-        self.always_fail_credit_for: set[uuid.UUID] = set()
+        self.always_fail_credit_for: set[str] = set()
 
-    def seed(self, wallet_id: uuid.UUID, balance: Decimal) -> None:
+    def seed(self, wallet_id: str, balance: Decimal) -> None:
         self.balances[wallet_id] = balance
 
-    async def debit(self, wallet_id: uuid.UUID, amount: Decimal, reference_id: str) -> None:
+    async def debit(self, wallet_id: str, amount: Decimal, reference_id: str, *, actor_user_id: uuid.UUID, currency: str) -> None:
+        assert currency == "INR"
+        assert actor_user_id == (RECIPIENT if reference_id.endswith("-REVERSAL") else SENDER)
         self.calls.append(("debit", wallet_id, amount, reference_id))
         if wallet_id in self.missing_wallets:
             raise WalletNotFoundError()
@@ -83,7 +93,8 @@ class FakeWalletServiceClient:
             raise InsufficientFundsError()
         self.balances[wallet_id] = balance - amount
 
-    async def credit(self, wallet_id: uuid.UUID, amount: Decimal, reference_id: str) -> None:
+    async def credit(self, wallet_id: str, amount: Decimal, reference_id: str, *, currency: str) -> uuid.UUID:
+        assert currency == "INR"
         self.calls.append(("credit", wallet_id, amount, reference_id))
         if wallet_id in self.always_fail_credit_for:
             raise WalletNotOperableError("wallet cannot accept credit")
@@ -94,6 +105,7 @@ class FakeWalletServiceClient:
         if wallet_id in self.missing_wallets:
             raise WalletNotFoundError()
         self.balances[wallet_id] = self.balances.get(wallet_id, Decimal("0")) + amount
+        return SENDER if reference_id.endswith(("-REVERSAL", "-COMPENSATION")) else RECIPIENT
 
 
 @pytest_asyncio.fixture()
@@ -136,7 +148,7 @@ def make_access_token(
     exp = now - timedelta(minutes=5) if expired else now + timedelta(minutes=15)
 
     payload = {
-        "sub": str(auth_user_id or uuid.uuid4()),
+        "sub": str(auth_user_id or SENDER),
         "type": token_type,
         "iat": now,
         "exp": exp,

@@ -31,7 +31,8 @@ class UserPreference(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     timezone: Mapped[str] = mapped_column(String(50), nullable=False, default="UTC")
     currency: Mapped[str] = mapped_column(String(3), nullable=False, default="USD")
     theme: Mapped[ThemePreference] = mapped_column(
-        Enum(ThemePreference, name="theme_preference", native_enum=True),
+        Enum(ThemePreference, name="theme_preference", native_enum=True,
+             values_callable=lambda members: [member.value for member in members]),
         nullable=False,
         default=ThemePreference.SYSTEM,
     )

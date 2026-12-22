@@ -106,3 +106,24 @@ class WalletServiceUnavailableError(AppException):
 
     status_code = 503
     error_type = "wallet_service_unavailable"
+
+
+class WalletOwnershipError(AppException):
+    """The user is not authorized to debit the referenced wallet."""
+
+    status_code = 403
+    error_type = "wallet_ownership_violation"
+
+
+class WalletIdempotencyConflictError(AppException):
+    """The wallet operation reference conflicts with an existing operation."""
+
+    status_code = 409
+    error_type = "idempotency_conflict"
+
+
+class WalletOperationUnknownError(AppException):
+    """The outcome of the wallet operation could not be confirmed."""
+
+    status_code = 503
+    error_type = "wallet_operation_unknown"

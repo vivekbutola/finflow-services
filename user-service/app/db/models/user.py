@@ -49,7 +49,8 @@ class User(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     profile_photo_url: Mapped[str | None] = mapped_column(String(1024), nullable=True)
 
     status: Mapped[UserStatus] = mapped_column(
-        Enum(UserStatus, name="user_status", native_enum=True),
+        Enum(UserStatus, name="user_status", native_enum=True,
+             values_callable=lambda members: [member.value for member in members]),
         nullable=False,
         default=UserStatus.ACTIVE,
     )

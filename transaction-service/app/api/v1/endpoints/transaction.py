@@ -37,14 +37,14 @@ async def transfer_funds(
 )
 async def list_transactions(
     status_filter: TransactionStatus | None = Query(default=None, alias="status"),
-    wallet_id: uuid.UUID | None = Query(default=None),
+    wallet_id: str | None = Query(default=None, pattern=r"^WAL-[0-9A-F]{12}$"),
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=20, ge=1, le=100),
-    _initiated_by_user_id: uuid.UUID = Depends(get_current_auth_user_id),
+    actor_id: uuid.UUID = Depends(get_current_auth_user_id),
     transaction_service: TransactionService = Depends(get_transaction_service),
 ) -> TransactionListResponse:
     items, total = await transaction_service.list_transactions(
-        status=status_filter, wallet_id=wallet_id, page=page, page_size=page_size
+        actor_id=actor_id, status=status_filter, wallet_id=wallet_id, page=page, page_size=page_size
     )
     return TransactionListResponse(
         items=[TransactionResponse.model_validate(t) for t in items],
@@ -61,25 +61,37 @@ async def list_transactions(
 )
 async def get_transaction(
     transaction_id: uuid.UUID,
-    _initiated_by_user_id: uuid.UUID = Depends(get_current_auth_user_id),
+    actor_id: uuid.UUID = Depends(get_current_auth_user_id),
     transaction_service: TransactionService = Depends(get_transaction_service),
 ) -> TransactionResponse:
-    transaction = await transaction_service.get_transaction(transaction_id)
+    transaction = await transaction_service.get_transaction(transaction_id, actor_id=actor_id)
     return TransactionResponse.model_validate(transaction)
 
 
 @router.post(
     "/{transaction_id}/reverse",
     response_model=TransactionResponse,
-    summary="Reverse a completed (SUCCESS) transaction",
+    summary="Return a received transfer as its recipient",
 )
 async def reverse_transaction(
     transaction_id: uuid.UUID,
     payload: ReverseTransactionRequest = ReverseTransactionRequest(),
-    _initiated_by_user_id: uuid.UUID = Depends(get_current_auth_user_id),
+    actor_id: uuid.UUID = Depends(get_current_auth_user_id),
     transaction_service: TransactionService = Depends(get_transaction_service),
 ) -> TransactionResponse:
     transaction = await transaction_service.reverse_transaction(
-        transaction_id, reason=payload.reason
+        transaction_id, actor_id=actor_id, reason=payload.reason
     )
     return TransactionResponse.model_validate(transaction)
+
+
+@router.get("/{transaction_id}/events")
+async def transaction_events(
+    transaction_id: uuid.UUID,
+    actor_id: uuid.UUID = Depends(get_current_auth_user_id),
+    transaction_service: TransactionService = Depends(get_transaction_service),
+):
+    await transaction_service.get_transaction(transaction_id, actor_id=actor_id)
+    entries = await transaction_service.audit.list_for_transaction(transaction_id)
+    return [{"id": entry.id, "action": entry.action, "timestamp": entry.timestamp}
+            for entry in entries]

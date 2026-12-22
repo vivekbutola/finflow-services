@@ -1,0 +1,48 @@
+:root{font-synthesis:none;font-variant-numeric:tabular-nums}
+h1,h2,h3,p{margin:0}h1,h2{letter-spacing:-.045em}h2{font-size:32px}h3{font-size:19px;letter-spacing:-.025em}
+small{display:block;color:#63747d;font-size:12px;letter-spacing:.02em;overflow-wrap:anywhere}
+p{color:#516670;line-height:1.6;overflow-wrap:anywhere}
+.brand,.actions,.line,.row,.period{display:flex;align-items:center;gap:14px}
+.brand{font-size:23px;font-weight:750;letter-spacing:-.05em}
+.brand b{display:grid;place-items:center;width:38px;height:38px;background:#aff2cb;color:#004a40;border-radius:13px 4px;font-style:italic}
+.line{justify-content:space-between;flex-wrap:wrap}
+.login,.layout,.grid{display:grid}
+.login{grid-template-columns:1fr 1fr;min-height:100dvh;background:white}
+.login section,.balance{background:radial-gradient(ellipse at 105% 110%,#237a67,transparent 65%),#073f3c;color:white;position:relative;overflow:hidden}
+.login section{display:flex;flex-direction:column;justify-content:space-between;padding:8vw}
+.login section:after,.balance:after{content:'';width:60%;aspect-ratio:1;position:absolute;bottom:-55%;right:-20%;border-radius:50%;box-shadow:0 0 0 26px #ffffff08,0 0 0 58px #ffffff08,0 0 0 94px #ffffff08,0 0 0 136px #ffffff08;pointer-events:none}
+.login h1{font-size:clamp(44px,6vw,90px);line-height:1.04;margin:24px 0}
+.login section p,.login section small,.balance small{color:#bce5d9}
+.login form{width:min(400px,86%);margin:auto;padding:46px 0}
+form,.card.MuiPaper-root,article,.MuiDialogContent-root{display:flex;flex-direction:column;gap:20px}
+form{padding-top:10px}
+.layout{grid-template-columns:234px minmax(0,1fr);min-height:100dvh}
+aside{display:flex;flex-direction:column;gap:50px;padding:34px 20px;background:white;border-right:1px solid #e3eaec}
+aside .brand{padding-left:12px}
+nav{display:flex;flex-direction:column;gap:6px;flex:1}
+aside .MuiButton-root{justify-content:flex-start;padding:12px 18px;color:#536470;white-space:nowrap}
+aside .active.MuiButton-root{background:#e4f6ef;color:#00614e}
+main{width:min(1120px,100%);margin:0 auto;padding:44px 5%;display:flex;flex-direction:column;gap:24px}
+header small{font-weight:700;letter-spacing:.09em}
+.grid{grid-template-columns:1.4fr 1fr;gap:22px}
+.card.MuiPaper-root,.balance{border-radius:22px;padding:28px;min-width:0}
+.card.MuiPaper-root{border:1px solid #e5ebee;gap:14px}
+.balance{display:flex;flex-direction:column;justify-content:space-between;padding:32px}
+.balance h1{font-size:clamp(32px,4vw,54px);margin:26px 0;overflow-wrap:anywhere}
+.row{border:0;border-top:1px solid #e9edef;padding:16px 0 6px;background:none;color:inherit;text-align:left;font:inherit;font-size:14px}
+button.row{cursor:pointer}button.row:hover{color:#007963}
+.row span:first-of-type{flex:1;overflow-wrap:anywhere}
+.row small{margin-top:5px}.MuiAvatar-root.MuiAvatar-circular{background:#e2f4ee;color:#006452}
+.period{flex-direction:row;flex-wrap:wrap}
+@media(max-width:900px){
+ .layout,.login,.grid{grid-template-columns:100%}
+ aside{display:grid;grid-template-columns:1fr auto;gap:8px;padding:10px 16px}
+ nav{grid-row:2;grid-column:1/-1;flex-direction:row;overflow:auto}
+ aside .MuiButton-root{padding:9px 14px;font-size:13px}
+ main{padding:24px 4%;gap:16px}.card.MuiPaper-root,.balance{padding:20px}
+ .login section{padding:22px 7%}.login section>div:nth-child(2),.login section>small{display:none}
+ .login{grid-template-rows:auto 1fr}.row{flex-wrap:wrap;gap:10px;font-size:13px}
+ .row .MuiAvatar-root{display:none}.row .MuiChip-root{font-size:10px}
+ .row span:first-of-type{min-width:140px}h2{font-size:26px}
+}
+@media print{aside,header,.card>section,.card>form,.card>p,.card>h3,button.MuiButton-root{display:none}.layout{display:block}main{padding:0}.row{break-inside:avoid}}

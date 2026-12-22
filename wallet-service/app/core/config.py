@@ -1,6 +1,6 @@
 from functools import lru_cache
 
-from pydantic import Field, field_validator
+from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -27,18 +27,21 @@ class Settings(BaseSettings):
     DB_POOL_TIMEOUT: int = 30
     DB_ECHO: bool = False
 
-    # --- JWT (validation only — this service never issues tokens) ---
+    # --- JWT ---
     JWT_SECRET_KEY: str = Field(..., min_length=32)
     JWT_ALGORITHM: str = "HS256"
     JWT_ISSUER: str = "auth-service"
     JWT_AUDIENCE: str = "fintech-platform"
 
+    # --- Internal service authentication ---
+    WALLET_SERVICE_INTERNAL_API_KEY: SecretStr = Field(
+        ...,
+        min_length=32,
+        description="Secret used to authenticate trusted internal services",
+    )
+
     # --- Wallet business rules ---
-    # This is intentionally not user-configurable per-currency: the
-    # database CHECK constraint (ck_wallets_currency_inr_only) hardcodes
-    # 'INR'. This validator makes a misconfiguration fail fast at process
-    # startup instead of surfacing as an unhandled IntegrityError the first
-    # time a wallet is created.
+    # The database CHECK constraint enforces INR-only wallets.
     WALLET_DEFAULT_CURRENCY: str = "INR"
 
     @field_validator("WALLET_DEFAULT_CURRENCY")

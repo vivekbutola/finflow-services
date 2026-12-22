@@ -1,3 +1,4 @@
+from datetime import datetime, timezone
 import uuid
 
 from sqlalchemy import select
@@ -25,6 +26,7 @@ class TransactionAuditRepository:
             transaction_id=transaction_id,
             action=action,
             audit_metadata=metadata,
+            timestamp=datetime.now(timezone.utc),
         )
         self._session.add(entry)
         await self._session.flush()

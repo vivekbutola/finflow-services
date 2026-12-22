@@ -33,8 +33,8 @@ class Transaction(UUIDPrimaryKeyMixin, TimestampMixin, Base):
 
     reference_id: Mapped[str] = mapped_column(String(100), nullable=False)
 
-    from_wallet_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
-    to_wallet_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
+    from_wallet_id: Mapped[str] = mapped_column(String(32), nullable=False)
+    to_wallet_id: Mapped[str] = mapped_column(String(32), nullable=False)
 
     amount: Mapped[Decimal] = mapped_column(Numeric(19, 4), nullable=False)
     currency: Mapped[str] = mapped_column(String(3), nullable=False)
@@ -49,6 +49,7 @@ class Transaction(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     # requested the transfer, and — when it didn't succeed — why, both of
     # which any real operations/support team needs to triage a transaction.
     initiated_by_user_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
+    recipient_user_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), index=True)
     failure_reason: Mapped[str | None] = mapped_column(String(255), nullable=True)
 
     audit_entries: Mapped[list["TransactionAudit"]] = relationship(

@@ -8,7 +8,7 @@ from decimal import Decimal
 import pytest
 from httpx import AsyncClient
 
-from tests.conftest import FakeWalletServiceClient, auth_headers
+from tests.conftest import RECIPIENT, FakeWalletServiceClient, auth_headers, wallet_id_value
 
 pytestmark = pytest.mark.asyncio
 
@@ -16,8 +16,8 @@ pytestmark = pytest.mark.asyncio
 def _transfer_payload(**overrides) -> dict:
     payload = {
         "reference_id": str(uuid.uuid4()),
-        "from_wallet_id": str(uuid.uuid4()),
-        "to_wallet_id": str(uuid.uuid4()),
+        "from_wallet_id": wallet_id_value(),
+        "to_wallet_id": wallet_id_value(),
         "amount": "300.00",
         "currency": "INR",
     }
@@ -28,8 +28,8 @@ def _transfer_payload(**overrides) -> dict:
 async def _create_successful_transfer(
     client: AsyncClient, fake_wallet_client: FakeWalletServiceClient, *, amount: str = "300.00"
 ) -> dict:
-    from_wallet = uuid.uuid4()
-    to_wallet = uuid.uuid4()
+    from_wallet = wallet_id_value()
+    to_wallet = wallet_id_value()
     fake_wallet_client.seed(from_wallet, Decimal("1000.00"))
 
     response = await client.post(
@@ -59,8 +59,8 @@ async def test_reverse_nonexistent_transaction_returns_404(client: AsyncClient) 
 async def test_cannot_reverse_a_failed_transaction(
     client: AsyncClient, fake_wallet_client: FakeWalletServiceClient
 ) -> None:
-    from_wallet = uuid.uuid4()
-    to_wallet = uuid.uuid4()
+    from_wallet = wallet_id_value()
+    to_wallet = wallet_id_value()
     fake_wallet_client.seed(from_wallet, Decimal("0.00"))  # forces insufficient funds -> FAILED
 
     created = await client.post(
@@ -78,23 +78,25 @@ async def test_cannot_reverse_a_failed_transaction(
     assert response.json()["type"] == "https://errors.finflow.com/transaction_not_reversible"
 
 
-async def test_cannot_reverse_an_already_reversed_transaction(
+async def test_replayed_reversal_returns_original_result(
     client: AsyncClient, fake_wallet_client: FakeWalletServiceClient
 ) -> None:
     body = await _create_successful_transfer(client, fake_wallet_client)
     transaction_id = body["id"]
 
     first = await client.post(
-        f"/api/v1/transactions/{transaction_id}/reverse", headers=auth_headers()
+        f"/api/v1/transactions/{transaction_id}/reverse", headers=auth_headers(RECIPIENT)
     )
     assert first.status_code == 200
     assert first.json()["status"] == "REVERSED"
 
     second = await client.post(
-        f"/api/v1/transactions/{transaction_id}/reverse", headers=auth_headers()
+        f"/api/v1/transactions/{transaction_id}/reverse", headers=auth_headers(RECIPIENT)
     )
-    assert second.status_code == 409
-    assert second.json()["type"] == "https://errors.finflow.com/transaction_not_reversible"
+    assert second.status_code == 200
+    assert second.json()["id"] == first.json()["id"]
+    assert second.json()["status"] == "REVERSED"
+    assert len(fake_wallet_client.calls) == 4
 
 
 # --- Successful reversal ----------------------------------------------------------
@@ -105,14 +107,14 @@ async def test_successful_reversal_moves_funds_back(
 ) -> None:
     body = await _create_successful_transfer(client, fake_wallet_client, amount="300.00")
     transaction_id = body["id"]
-    from_wallet = uuid.UUID(body["from_wallet_id"])
-    to_wallet = uuid.UUID(body["to_wallet_id"])
+    from_wallet = body["from_wallet_id"]
+    to_wallet = body["to_wallet_id"]
 
     fake_wallet_client.calls.clear()
 
     response = await client.post(
         f"/api/v1/transactions/{transaction_id}/reverse",
-        headers=auth_headers(),
+        headers=auth_headers(RECIPIENT),
         json={"reason": "customer requested refund"},
     )
 
@@ -124,7 +126,7 @@ async def test_successful_reversal_moves_funds_back(
     assert fake_wallet_client.balances[to_wallet] == Decimal("0.00")
     assert fake_wallet_client.balances[from_wallet] == Decimal("1000.00")
 
-    reference_id = body["reference_id"]
+    reference_id = f"TX-{transaction_id}"
     assert fake_wallet_client.calls == [
         ("debit", to_wallet, Decimal("300.00"), f"{reference_id}-REVERSAL"),
         ("credit", from_wallet, Decimal("300.00"), f"{reference_id}-REVERSAL"),
@@ -138,7 +140,7 @@ async def test_successful_reversal_audit_trail_is_complete(
     transaction_id = uuid.UUID(body["id"])
 
     await client.post(
-        f"/api/v1/transactions/{transaction_id}/reverse", headers=auth_headers()
+        f"/api/v1/transactions/{transaction_id}/reverse", headers=auth_headers(RECIPIENT)
     )
 
     from app.repositories.audit_repository import TransactionAuditRepository
@@ -166,22 +168,22 @@ async def test_reversal_fails_when_destination_wallet_cannot_be_debited(
 ) -> None:
     body = await _create_successful_transfer(client, fake_wallet_client)
     transaction_id = body["id"]
-    to_wallet = uuid.UUID(body["to_wallet_id"])
-    from_wallet = uuid.UUID(body["from_wallet_id"])
+    to_wallet = body["to_wallet_id"]
+    from_wallet = body["from_wallet_id"]
 
     # Destination wallet has since been frozen — it can still be credited to
     # (per the fake's own semantics) but debiting it for the claw-back fails.
     fake_wallet_client.frozen_wallets.add(to_wallet)
 
     response = await client.post(
-        f"/api/v1/transactions/{transaction_id}/reverse", headers=auth_headers()
+        f"/api/v1/transactions/{transaction_id}/reverse", headers=auth_headers(RECIPIENT)
     )
 
     assert response.status_code == 400
     assert response.json()["type"] == "https://errors.finflow.com/reversal_failed"
 
     # Transaction remains SUCCESS -- reversal never got past phase 1.
-    get_response = await client.get(f"/api/v1/transactions/{transaction_id}", headers=auth_headers())
+    get_response = await client.get(f"/api/v1/transactions/{transaction_id}", headers=auth_headers(RECIPIENT))
     assert get_response.json()["status"] == "SUCCESS"
 
     # No funds moved.
@@ -197,24 +199,22 @@ async def test_reversal_fails_when_source_wallet_cannot_be_credited(
 ) -> None:
     body = await _create_successful_transfer(client, fake_wallet_client)
     transaction_id = body["id"]
-    to_wallet = uuid.UUID(body["to_wallet_id"])
-    from_wallet = uuid.UUID(body["from_wallet_id"])
+    to_wallet = body["to_wallet_id"]
+    from_wallet = body["from_wallet_id"]
 
     # The claw-back from the destination succeeds, but refunding the
     # original source wallet fails (e.g. it was closed in the interim).
     fake_wallet_client.missing_wallets.add(from_wallet)
 
     response = await client.post(
-        f"/api/v1/transactions/{transaction_id}/reverse", headers=auth_headers()
+        f"/api/v1/transactions/{transaction_id}/reverse", headers=auth_headers(RECIPIENT)
     )
 
     assert response.status_code == 400
     assert response.json()["type"] == "https://errors.finflow.com/reversal_failed"
 
-    # Transaction is left in SUCCESS (not falsely marked REVERSED), and the
-    # failure is loudly recorded for manual reconciliation since the funds
-    # are now in limbo (pulled from destination, not yet returned to source).
-    get_response = await client.get(f"/api/v1/transactions/{transaction_id}", headers=auth_headers())
-    assert get_response.json()["status"] == "SUCCESS"
+    # A partial return must block any second debit.
+    get_response = await client.get(f"/api/v1/transactions/{transaction_id}", headers=auth_headers(RECIPIENT))
+    assert get_response.json()["status"] == "PENDING"
 
     assert fake_wallet_client.balances[to_wallet] == Decimal("0.00")
